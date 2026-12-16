@@ -1,3 +1,11 @@
+# ggtreeExtra 1.25.990
+
++ update the method to calculate the `hexpand` of position. (2026-12-16, Wed, #37, @xiayh17)
+
+# ggtreeExtra 1.25.0
+
++ Bioconductor 3.24 released, and Bioconductor 3.25 (devel) bump. (2026-11-25, Wed)
+
 # ggtreeExtra 1.23.1
 
 + introduce `text.height` in `axis.params` parameter in `geom_fruit`. (2026-06-04, Thu)
