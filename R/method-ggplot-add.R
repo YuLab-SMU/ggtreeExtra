@@ -82,7 +82,7 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
             if (orientation < 0 && layout!='dendrogram'){
                 hexpand2 <- abs(hexpand2)
             }
-            object$params$position$hexpand <- hexpand2
+            object$params$position <- .with_hexpand(object$params$position, hexpand2)
         }
     }
     tmpangle <- dat$angle
@@ -131,6 +131,12 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
     ggplot_add(obj, plot, object_name, ...)
 }
 
+# Position is a ggproto object shared by reference. Give each plot its own
+# horizontal offset without changing the layer supplied by the caller.
+.with_hexpand <- function(position, hexpand) {
+    ggplot2::ggproto(NULL, position, hexpand = hexpand)
+}
+
 ##' @method ggplot_add layer_fruits
 ##' @author Shuangbin Xu
 ##' @export
@@ -151,7 +157,7 @@ ggplot_add.layer_fruits <- function(object, plot, object_name, ...){
                               "Please keep it consistent if you want to display these layers on the same position."))
                 hexpand2 <- max(abs(plot$data$x), na.rm=TRUE) + offset.i
             }
-            o[["params"]][["position"]][["hexpand"]] <- hexpand2
+            o$params$position <- .with_hexpand(o$params$position, hexpand2)
         }
         plot <- plot + o
         if ("xmaxtmp" %in% colnames(plot$data) && n == 1){
