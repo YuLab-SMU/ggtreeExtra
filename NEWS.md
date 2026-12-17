@@ -1,5 +1,8 @@
-# ggtreeExtra 1.25.990
+# ggtreeExtra 1.25.991
 
++ `geom_fruit()` no longer depends on the cached `angle` column: the angles for `geom_star` and `geom_text` are now derived from the coordinates and the coordinate system at draw time (2026-12-17, Thu)
++ fix `check_reverse()` when the plot has no position scales, which broke `geom_fruit()` on layouts such as `spiral` and `daylight` (2026-12-17, Thu)
++ require `ggtree` >= 4.5.2 (2026-12-17, Thu)
 + update the method to calculate the `hexpand` of position. (2026-12-16, Wed, #37, @xiayh17)
 
 # ggtreeExtra 1.25.0

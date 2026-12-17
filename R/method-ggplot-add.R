@@ -85,15 +85,6 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
             object$params$position <- .with_hexpand(object$params$position, hexpand2)
         }
     }
-    tmpangle <- dat$angle
-    if (object$geomname=="geom_star"){
-        dat$angle <- adjust_angle(layout=layout, angle=tmpangle)
-        object$mapping = modifyList(object$mapping, aes(angle=!!sym("angle")))
-    }
-    if (object$geomname=="geom_text"){
-        dat$angle <- adjust_text_angle(layout=layout, angle=tmpangle)
-        object$mapping = modifyList(object$mapping, aes(angle=!!sym("angle")))
-    }
     if (object$geomname %in% c(dodpos, densitypos)){
         object$mapping = modifyList(object$mapping, aes(color=factor(!!sym("y"))))
         plot <- plot + new_scale_color()
@@ -101,6 +92,9 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
     object$mapping = modifyList(object$mapping, aes(x=!!sym(paste0("new_",xid))))
     params <- c(list(data=dat, mapping=object$mapping, inherit.aes=object$inherit.aes), object$params)
     obj <- do.call(object$geom, params)
+    if (object$geomname %in% c("geom_star", "geom_text")){
+        obj$geom <- fruit_angle_geom(obj$geom, object$geomname)
+    }
     if (object$axis.params$axis != "none"){
         obj.axis <- build_axis(dat=dat,
                                xid=xid,
@@ -234,25 +228,43 @@ build_new_data <- function(object, plot){
     return(object)
 }
 
-adjust_angle <- function(layout, angle){
-    if (!layout %in% c("rectangular", "slanted")){
-        angle <- 90 - angle
-    }else{
-        angle <- 90
+## Direction (degrees) of increasing x at each point through the plot's
+## coordinate system.  In polar layouts this is the radial direction, which is
+## also the direction of the branch that reaches each tip.
+fruit_direction_x <- function(coord, panel_params, x, y) {
+    out <- rep(NA_real_, length(x))
+    ok <- is.finite(x) & is.finite(y)
+    if (!any(ok)) {
+        return(out)
     }
-    return(angle)
+    r <- range(x[ok], na.rm = TRUE)
+    eps <- if (is.finite(diff(r)) && diff(r) > 0) diff(r) / 1e6 else 1e-6
+    p0 <- coord$transform(data.frame(x = x[ok], y = y[ok]), panel_params)
+    p1 <- coord$transform(data.frame(x = x[ok] + eps, y = y[ok]), panel_params)
+    out[ok] <- (atan2(p1$y - p0$y, p1$x - p0$x) * 180 / pi) %% 360
+    out
 }
 
-adjust_text_angle <- function(layout, angle){
-    if (!layout %in% c("rectangular", "slanted")){
-        angle <- unlist(lapply(angle, function(i)
-                               {if (i>90 && i<270){
-                                   i <- i - 180}
-                               return(i)}))
-    }else{
-        angle <- 0
+fruit_set_angle <- function(data, panel_params, coord, geomname) {
+    phi <- fruit_direction_x(coord, panel_params, data$x, data$y)
+    if (geomname == "geom_star") {
+        data$angle <- 90 - phi
+    } else if (geomname == "geom_text") {
+        data$angle <- ifelse(phi > 90 & phi < 270, phi - 180, phi)
     }
-    return(angle)
+    data
+}
+
+fruit_angle_geom <- function(parent, geomname) {
+    parent_geom <- parent
+    ggplot2::ggproto(NULL, parent_geom,
+        fruit_geomname = geomname,
+        draw_panel = function(self, data, panel_params, coord, ...) {
+            data <- fruit_set_angle(data, panel_params, coord,
+                                    geomname = self$fruit_geomname)
+            parent_geom$draw_panel(data, panel_params, coord, ...)
+        }
+    )
 }
 
 choose_pos <- function(object){
@@ -302,8 +314,8 @@ check_reverse <- function(plot){
                           function(x){
                            inherits(x, "ScaleContinuousPosition") && x$aesthetics[1]=="x"
                           }))
-    if (!all(flag)){return(FALSE)}
-    flag <- plot$scales$scales[[which(flag)]]$trans$name=="reverse" && inherits(plot$coordinates, "CoordPolar")
+    if (length(flag) == 0L || anyNA(flag) || !all(flag)){return(FALSE)}
+    flag <- plot$scales$scales[[which(flag)[1]]]$trans$name=="reverse" && inherits(plot$coordinates, "CoordPolar")
     #flag2 <- inherits(plot$coordinates, "CoordPolar") || inherits(plot$coordinates, "CoordFlip")
     #flag <- flag1 && flag2
     if (is.na(flag)){return(FALSE)}
