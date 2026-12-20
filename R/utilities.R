@@ -131,6 +131,7 @@ confuse_params <- function(inputp){
 }
 
 check_orientation <- function(x){
+    if (identical(x, "geom_msa")) return(FALSE)
     xx <- do.call(x, list())
     return('orientation' %in% xx$geom$extra_params)
 }
@@ -157,6 +158,7 @@ check_orientation <- function(x){
 }
 
 is.layer <- function(x){
+    if (identical(x, "geom_msa")) return(TRUE)
     x <- inherits(do.call(x, list()), 'Layer')
     return(x)
 }

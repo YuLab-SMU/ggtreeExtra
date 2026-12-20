@@ -1,5 +1,6 @@
-# ggtreeExtra 1.25.991
+# ggtreeExtra 1.25.992
 
++ `geom_fruit()` supports the new `crown` layout from ggtree, including the left/right flanks and semicircular crown (2026-12-17, Thu)
 + `geom_fruit()` no longer depends on the cached `angle` column: the angles for `geom_star` and `geom_text` are now derived from the coordinates and the coordinate system at draw time (2026-12-17, Thu)
 + fix `check_reverse()` when the plot has no position scales, which broke `geom_fruit()` on layouts such as `spiral` and `daylight` (2026-12-17, Thu)
 + require `ggtree` >= 4.5.2 (2026-12-17, Thu)
