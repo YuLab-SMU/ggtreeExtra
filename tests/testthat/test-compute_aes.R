@@ -1,5 +1,3 @@
-context('compute_aes')
-
 library(ggtree)
 library(ggtreeExtra)
 library(ggplot2)
@@ -25,6 +23,5 @@ test_that('x in mapping of geom_fruit support function expression', {
            orientation="y", 
            axis.params=list(axis="x",text.size=2)
          )
-    expect_true(ggplot2::is.ggplot(p))
+    expect_true(inherits(p, "gg"))
 })
-

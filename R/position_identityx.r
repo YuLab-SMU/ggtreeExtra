@@ -41,7 +41,9 @@ PositionIdentityx <- ggproto("PositionIdentityx", Position,
   },
   compute_layer = function(self, data, params, layout) {
     if (!is.na(params$vexpand)){
-       data$y <- data$y + params$vexpand
+       if ("y" %in% colnames(data)){
+           data$y <- data$y + params$vexpand
+       }
        if (all(c("ymin", "ymax") %in% colnames(data))){
            data$ymin <- data$ymin + params$vexpand
            data$ymax <- data$ymax + params$vexpand
@@ -51,7 +53,9 @@ PositionIdentityx <- ggproto("PositionIdentityx", Position,
        }
     }
     if (!is.na(params$hexpand)){
-       data$x <- data$x + params$hexpand
+       if ("x" %in% colnames(data)){
+           data$x <- data$x + params$hexpand
+       }
        if (all(c("xmin", "xmax") %in% colnames(data))){
            data$xmin <- data$xmin + params$hexpand
            data$xmax <- data$xmax + params$hexpand
@@ -60,6 +64,6 @@ PositionIdentityx <- ggproto("PositionIdentityx", Position,
            data$xend <- data$xend + params$hexpand
        }
     }
-    data #<- data.frame(data, check.names=FALSE)
+    data
   }
 )

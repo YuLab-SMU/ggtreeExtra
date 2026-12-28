@@ -40,7 +40,7 @@ PositionPointsSinax <- ggproto("PositionPointsSinax", Position,
 
   setup_params = function(self, data) {
     list(
-      rel_min = self$rel_abc %||% 0.02,
+      rel_min = self$rel_min %||% 0.02,
       rel_max = self$rel_max %||% 0.98,
       hexpand = self$hexpand,
       seed = self$seed
@@ -48,9 +48,20 @@ PositionPointsSinax <- ggproto("PositionPointsSinax", Position,
   },
 
   compute_layer = function(data, params, panel) {
-    # if there's no datatype aesthetic then we're done by default
+    shift_hexpand <- function(d) {
+      if (!is.na(params$hexpand)) {
+        if ("x" %in% names(d)) d$x <- d$x + params$hexpand
+        if (all(c("xmin", "xmax") %in% names(d))) {
+          d$xmin <- d$xmin + params$hexpand
+          d$xmax <- d$xmax + params$hexpand
+        }
+      }
+      d
+    }
+
+    # if there's no datatype aesthetic then shift x by hexpand and return
     if (!"datatype" %in% names(data)) {
-      return(data)
+      return(shift_hexpand(data))
     }
 
     points <- data$datatype == "point"
@@ -60,10 +71,7 @@ PositionPointsSinax <- ggproto("PositionPointsSinax", Position,
         (params$rel_min + (params$rel_max - params$rel_min) * runif(sum(points))) *
           (data$ymax[points] - data$ymin[points])
     )
-    if (!is.na(params$hexpand)){
-       data$x <- data$x + params$hexpand
-    }
-    data 
+    shift_hexpand(data)
   }
 )
 
