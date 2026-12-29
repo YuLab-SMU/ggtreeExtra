@@ -218,13 +218,21 @@ geom_fruit <- function(mapping=NULL,
                                 line.alpha=1,
                                 inherit.aes=FALSE)
     if (missing(mapping) || is.null(mapping)) {
-        if (is.data.frame(data) && all(c("position", "name", "color") %in% colnames(data))) {
-            mapping <- aes(x = !!sym("position"), y = !!sym("name"), fill = I(!!sym("color")))
-        } else if (!is.null(data) && !is.data.frame(data) && !is.function(data)) {
-            ## Sequence/MSA path or Biostrings object unpacked by downstream geom
-            mapping <- aes(x = !!sym("position"), y = !!sym("name"), fill = I(!!sym("color")))
-        } else {
-            mapping <- aes()
+        mapping <- aes()
+        if (!is.null(data) && !is.function(data)) {
+            lyr_init <- .probe_layer_proto(
+                if (is.function(geom_fun)) geom_fun else geomname,
+                data = data,
+                mapping = NULL
+            )
+            if (!is.null(lyr_init)) {
+                if (!is.null(lyr_init$mapping) && length(lyr_init$mapping) > 0L) {
+                    mapping <- lyr_init$mapping
+                }
+                if (!is.data.frame(data) && is.data.frame(lyr_init$data)) {
+                    data <- lyr_init$data
+                }
+            }
         }
     }
     params <- list(...)

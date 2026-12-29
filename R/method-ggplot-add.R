@@ -88,7 +88,7 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
             newxexpand <- max(abs(dat[[paste0("new_", xid)]]), na.rm=TRUE)
         }else{
             if (!"hexpand" %in% names(object$params$position)){
-                dat[[paste0("new_", xid)]] <- data.frame(plot$data, check.names=FALSE)[match(dat$y,plot$data$y),"x"]
+                dat[[paste0("new_", xid)]] <- plot$data[["x"]][match(dat$y, plot$data$y)]
             }else{
                 dat[[paste0("new_", xid)]] <- 0
             }
@@ -219,11 +219,10 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
         if (!is.null(g_val) && length(g_val) == nrow(dat)) {
             factors_list[[".user_grp"]] <- addNA(factor(g_val), ifany = TRUE)
         }
-    } else {
-        disc_cols <- .eval_discrete_mapping_cols(dat, mapping)
-        if (length(disc_cols) > 0L) {
-            factors_list <- c(factors_list, disc_cols)
-        }
+    }
+    disc_cols <- .eval_discrete_mapping_cols(dat, mapping)
+    if (length(disc_cols) > 0L) {
+        factors_list <- c(factors_list, disc_cols)
     }
     dat[[".fruit_group"]] <- if (length(factors_list) == 1L) {
         factors_list[[1L]]
@@ -253,9 +252,7 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
 # Position is a ggproto object shared by reference. Give each plot its own
 # horizontal offset without changing the layer supplied by the caller.
 .with_hexpand <- function(position, hexpand) {
-    parent_pos <- position
-    force(parent_pos)
-    ggplot2::ggproto(NULL, parent_pos, hexpand = hexpand)
+    ggplot2::ggproto(NULL, position, hexpand = hexpand)
 }
 
 ##' @method ggplot_add layer_fruits
@@ -381,7 +378,7 @@ build_new_data <- function(object, plot){
         matched_idx <- idx[keep]
 
         dat[["y"]] <- tip_df[["y"]][matched_idx]
-        extra_cols <- setdiff(orig_cols, c(colnames(dat), "label", "y"))
+        extra_cols <- setdiff(orig_cols, c(colnames(dat), "y"))
         if (length(extra_cols) > 0L) {
             dat[extra_cols] <- tip_df[matched_idx, extra_cols, drop = FALSE]
         }
@@ -434,14 +431,12 @@ fruit_set_angle <- function(data, panel_params, coord, geomname) {
 }
 
 fruit_angle_geom <- function(parent, geomname) {
-    parent_geom <- parent
-    force(parent_geom)
-    ggplot2::ggproto(NULL, parent_geom,
+    ggplot2::ggproto(NULL, parent,
         fruit_geomname = geomname,
         draw_panel = function(self, data, panel_params, coord, ...) {
             data <- fruit_set_angle(data, panel_params, coord,
                                     geomname = self$fruit_geomname)
-            parent_geom$draw_panel(data, panel_params, coord, ...)
+            parent$draw_panel(data, panel_params, coord, ...)
         }
     )
 }

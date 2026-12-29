@@ -283,3 +283,117 @@ test_that("O(N + M) build_new_data + rowsum continuous scaling handles 3,000 tip
     expect_lt(elapsed, 1.5)
     expect_true(inherits(p_out, "gg"))
 })
+
+test_that("exact issue reproductions (#27 group=label, #30 extdata geom_line, #34 shared-column boxplot) and self-mapping non-df geoms work", {
+    ## 1. Exact Issue #27: `Phylum` & `label` live on tree, `OTU` in data, `group = label` + multi-condition dodging
+    set.seed(42)
+    tr27 <- ape::rtree(12)
+    meta27 <- data.frame(
+        label = tr27$tip.label,
+        Phylum = rep(c("Firmicutes", "Bacteroidetes", "Proteobacteria"), each = 4),
+        stringsAsFactors = FALSE
+    )
+    melt27 <- data.frame(
+        OTU = rep(tr27$tip.label, each = 10),
+        cond = rep(rep(c("Ctrl", "Treat"), each = 5), times = 12),
+        val = runif(120, 10, 100),
+        stringsAsFactors = FALSE
+    )
+    p27_base <- ggtree(tr27, layout = "fan", open.angle = 10) %<+% meta27 +
+        geom_tippoint(mapping = aes(color = Phylum), size = 1.5, show.legend = FALSE)
+    p27 <- p27_base +
+        geom_fruit(
+            data = melt27,
+            geom = geom_boxplot,
+            mapping = aes(y = OTU, x = val, group = label, fill = Phylum, color = Phylum),
+            linewidth = 0.2
+        )
+    gb27 <- suppressMessages(ggplot_build(p27))
+    bd27 <- gb27$data[[length(gb27$data)]]
+    expect_equal(nrow(bd27), 12L)
+    expect_equal(length(unique(bd27$colour)), 3L)
+    expect_equal(length(unique(bd27$fill)), 3L)
+
+    ## Dodged multi-treatment per tip even when user also passes `group = label`
+    p27_dodge <- ggtree(tr27) %<+% meta27 +
+        geom_fruit(
+            data = melt27,
+            geom = geom_boxplot,
+            mapping = aes(y = OTU, x = val, group = label, fill = cond, color = cond),
+            linewidth = 0.2
+        )
+    gb27_d <- ggplot_build(p27_dodge)
+    bd27_d <- gb27_d$data[[length(gb27_d$data)]]
+    expect_equal(nrow(bd27_d), 24L)
+    expect_equal(length(unique(bd27_d$colour)), 2L)
+
+    ## 2. Exact Issue #30: built-in extdata/tree.nwk + extdata/first_ring_discrete.csv with geom_line
+    trfile <- system.file("extdata", "tree.nwk", package = "ggtreeExtra")
+    ring1 <- system.file("extdata", "first_ring_discrete.csv", package = "ggtreeExtra")
+    if (nzchar(trfile) && nzchar(ring1)) {
+        tree30 <- ape::read.tree(trfile)
+        dat30 <- utils::read.csv(ring1)
+        p30_base <- ggtree(tree30)
+        p30 <- p30_base +
+            geom_fruit(data = dat30, geom = geom_line, mapping = aes(y = ID, x = Pos, color = Type))
+        gb30 <- ggplot_build(p30)
+        ld30 <- gb30$data[[length(gb30$data)]]
+        expect_gt(min(ld30$x, na.rm = TRUE), max(p30_base$data$x, na.rm = TRUE))
+        expect_equal(length(unique(ld30$group)), length(unique(dat30$Type)))
+    }
+
+    ## 3. Exact Issue #34: full_join shared metadata columns (`variety`, `location`) + geom_boxplot fill
+    ids34 <- sprintf("INLUP%05d", 1:12)
+    tr34 <- ape::rtree(12)
+    tr34$tip.label <- ids34
+    meta34 <- data.frame(
+        id = ids34,
+        variety = factor(c("wt", "lr", "wt", "wt", "lr", "wt", "wt", "wt", "lr", "lr", "lr", "lr"), levels = c("wt", "lr")),
+        location = c("ESP", "ESP", "ITA", "ITA", "JOR", "TUR", "PAL", "GRC", "GRC", "ESP", "ESP", "ITA"),
+        stringsAsFactors = FALSE
+    )
+    box34 <- data.frame(values = as.character(round(runif(12 * 10, 1000, 90000))), id = rep(ids34, each = 10), stringsAsFactors = FALSE)
+    box34 <- merge(box34, meta34, by = "id")
+    t1_34 <- ggtree(tr34, branch.length = "none", layout = "circular") %<+% meta34 +
+        geom_tippoint(aes(color = variety)) +
+        scale_color_manual(values = c("#006d2c", "#a1d99b"))
+    t1_box34 <- suppressMessages(
+        t1_34 +
+            geom_fruit(
+                data = box34,
+                geom = geom_boxplot,
+                mapping = aes(y = id, x = as.numeric(as.character(values)), fill = location),
+                offset = 0.4,
+                linewidth = 0.2
+            )
+    )
+    gb34 <- ggplot_build(t1_box34)
+    bd34 <- gb34$data[[length(gb34$data)]]
+    expect_equal(nrow(bd34), 12L)
+    expect_equal(length(unique(bd34$fill)), 6L)
+
+    ## 4. Self-mapping extension geom unpacking non-data.frame input with arbitrary column names (zero MSA hardcoding)
+    geom_seq_matrix <- function(data, mapping = NULL, ...) {
+        if (is.matrix(data)) {
+            df <- expand.grid(
+                taxon_key = rownames(data),
+                site_idx = seq_len(ncol(data)),
+                stringsAsFactors = FALSE
+            )
+            df$state_val <- as.vector(data)
+        } else {
+            df <- data
+        }
+        if (is.null(mapping)) {
+            mapping <- aes(x = site_idx, y = taxon_key, fill = state_val)
+        }
+        ggplot2::geom_tile(data = df, mapping = mapping, ...)
+    }
+    mat_seq <- matrix(sample(c("A", "C", "G", "T"), 12 * 5, replace = TRUE), nrow = 12,
+                      dimnames = list(tr27$tip.label, paste0("P", 1:5)))
+    p_seq <- ggtree(tr27) + geom_fruit(data = mat_seq, geom = geom_seq_matrix)
+    gb_seq <- ggplot_build(p_seq)
+    td_seq <- gb_seq$data[[length(gb_seq$data)]]
+    expect_equal(nrow(td_seq), 60L)
+    expect_gt(min(td_seq$x, na.rm = TRUE), max(ggtree(tr27)$data$x, na.rm = TRUE))
+})
