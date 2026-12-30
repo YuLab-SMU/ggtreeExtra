@@ -9,6 +9,10 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
     object <- check_plotdata(object=object, plot=plot)
     object <- check_subset_aes(object=object)
     object <- build_new_data(object=object, plot=plot)
+    if (is.data.frame(object$data) && nrow(object$data) == 0L) {
+        cli::cli_warn("No rows in {.fn geom_fruit} matched tip labels in the tree; skipping empty layer.")
+        return(plot)
+    }
     object <- compute_aes(object=object, plot=plot)
     res <- set_mapping(object=object)
     object <- res[[1]]
@@ -27,7 +31,27 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
         hexpand2 <- max(abs(plot$data$x), na.rm=TRUE) + offset
     }
     dat <- object$data
-    if (is.numeric(dat[[xid]]) && !all(dat[[xid]]==0)){
+    x_vec <- dat[[xid]]
+    aux_x_cols <- object$aux_x_cols
+    all_x_vals <- if (length(aux_x_cols) > 0L) {
+        c(as.numeric(x_vec), unlist(lapply(aux_x_cols, function(cn) as.numeric(dat[[cn]])), use.names = FALSE))
+    } else {
+        x_vec
+    }
+    if (.is_temporal_vec(x_vec)) {
+        normres <- get_temporal_norm(
+            refdata = plot$data$x,
+            data = dat,
+            orientation = orientation,
+            xid = xid,
+            ratio = object$pwidth,
+            nbreak = object$axis.params$nbreak,
+            limits = object$axis.params$limits,
+            aux_x_cols = aux_x_cols
+        )
+        dat <- normres[[1]]
+        newxexpand <- normres[[2]]
+    } else if (is.numeric(x_vec) && any(is.finite(all_x_vals)) && !all(all_x_vals == 0, na.rm = TRUE)){
         normres <- get_continuous_norm(refdata=plot$data$x, 
                                        data=dat, 
                                        orientation=orientation,
@@ -36,19 +60,22 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
                                        geomname=object$geomname,
                                        ratio=object$pwidth,
                                        nbreak=object$axis.params$nbreak, 
-                                       limits = object$axis.params$limits
+                                       limits = object$axis.params$limits,
+                                       aux_x_cols = aux_x_cols
                                       )
         dat <- normres[[1]]
         newxexpand <- normres[[2]]
     }else{
-        if (!is.numeric(dat[[xid]])){
+        if (!is.numeric(x_vec)){
             if (!is.factor(dat[[xid]])){
                 dat[[xid]] <- factor(dat[[xid]], levels=sort(unique(as.vector(dat[[xid]]))))
             }
-            dat[[paste0(xid,"_bp")]] <- as.numeric(dat[[xid]])
-            if (stats::var(as.numeric(dat[[xid]]), na.rm = TRUE) !=0){
+            bp_col <- paste0(xid, "_bp")
+            dat[[bp_col]] <- as.numeric(dat[[xid]])
+            n_distinct_bp <- length(unique(dat[[bp_col]][!is.na(dat[[bp_col]])]))
+            if (n_distinct_bp > 1L){
                 dat[[paste0("new_", xid)]] <- orientation * 
-                                              normxy(refnum=plot$data$x, targetnum=dat[[paste0(xid,"_bp")]],
+                                              normxy(refnum=plot$data$x, targetnum=dat[[bp_col]],
                                                      keepzero=TRUE, ratio=object$pwidth)
             }else{
                 dat[[paste0('new_', xid)]] <- 0
@@ -61,9 +88,14 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
             newxexpand <- max(abs(dat[[paste0("new_", xid)]]), na.rm=TRUE)
         }else{
             if (!"hexpand" %in% names(object$params$position)){
-                dat[[paste0("new_", xid)]] <- data.frame(plot$data, check.names=FALSE)[match(dat$y,plot$data$y),"x"]
+                dat[[paste0("new_", xid)]] <- plot$data[["x"]][match(dat$y, plot$data$y)]
             }else{
                 dat[[paste0("new_", xid)]] <- 0
+            }
+            if (length(aux_x_cols) > 0L) {
+                for (anm in names(aux_x_cols)) {
+                    dat[[paste0("new_", anm)]] <- 0
+                }
             }
             newxexpand <- 0
             object <- .set_pwidth2width(object)
@@ -85,14 +117,36 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
             object$params$position <- .with_hexpand(object$params$position, hexpand2)
         }
     }
-    if (object$geomname %in% c(dodpos, densitypos)){
-        object$mapping = modifyList(object$mapping, aes(color=factor(!!sym("y"))))
-        plot <- plot + new_scale_color()
+
+    geom_target <- if (is.function(object$geom_fun)) object$geom_fun else object$geom
+    lyr_proto <- .probe_layer_proto(geom_target, data = dat, mapping = object$mapping)
+
+    if (.needs_per_tip_group(object, lyr_proto)) {
+        grp_res <- .inject_per_tip_group(dat, object$mapping)
+        dat <- grp_res$data
+        object$mapping <- grp_res$mapping
+    } else if (.is_path_layer(object, lyr_proto)) {
+        grp_res <- .inject_path_group(dat, object$mapping)
+        dat <- grp_res$data
+        object$mapping <- grp_res$mapping
     }
-    object$mapping = modifyList(object$mapping, aes(x=!!sym(paste0("new_",xid))))
+
+    if (!identical(object$has_explicit_x, FALSE)) {
+        object$mapping <- modifyList(object$mapping, aes(x=!!sym(paste0("new_",xid))))
+    }
+    if (length(aux_x_cols) > 0L) {
+        for (anm in names(aux_x_cols)) {
+            new_anm_col <- paste0("new_", anm)
+            if (new_anm_col %in% colnames(dat)) {
+                remap <- stats::setNames(list(rlang::quo(!!sym(new_anm_col))), anm)
+                class(remap) <- "uneval"
+                object$mapping <- modifyList(object$mapping, remap)
+            }
+        }
+    }
     params <- c(list(data=dat, mapping=object$mapping, inherit.aes=object$inherit.aes), object$params)
-    obj <- do.call(object$geom, params)
-    if (object$geomname %in% c("geom_star", "geom_text")){
+    obj <- do.call(geom_target, params)
+    if (inherits(obj, "Layer") && object$geomname %in% c("geom_star", "geom_text")){
         obj$geom <- fruit_angle_geom(obj$geom, object$geomname)
     }
     if (object$axis.params$axis != "none"){
@@ -102,7 +156,7 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
                                position=object$params$position,
                                axis.params=object$axis.params,
                                axis.dot.params=object$axis.dot.params,
-                               y.range = range(plot$data$y))
+                               y.range = range(plot$data$y, na.rm = TRUE))
         obj <- list(obj, obj.axis)
     }
     if (!is.null(object$grid.params)){
@@ -111,18 +165,88 @@ ggplot_add.fruit_plot <- function(object, plot, object_name, ...){
                                position=object$params$position,
                                grid.params=object$grid.params,
                                grid.dot.params=object$grid.dot.params,
-                               y.range = range(plot$data$y))
+                               y.range = range(plot$data$y, na.rm = TRUE))
         obj <- list(obj.grid, obj)
     }
-    # because original y is continuous, but y of box plot density plot is discrete
-    # to combine them, should map y to group or color, but sometimes group box 
-    # or density plot is also a demand, so group should not be mapped, 
-    # only left color.
-    if (object$geomname %in% c(dodpos, densitypos)){
-        .generate_colour_warning(plot)
-        obj <- list(obj, scale_color_manual(values=c(rep("black", length(dat$y))), guide="none"), new_scale_color())
-    }
     ggplot_add(obj, plot, object_name, ...)
+}
+
+.needs_per_tip_group <- function(object, lyr_proto) {
+    if (object$geomname %in% c(dodpos, densitypos) || grepl("^geom_density_ridges", object$geomname)) {
+        return(TRUE)
+    }
+    if (!is.null(lyr_proto)) {
+        if (inherits(lyr_proto$stat, c("StatBoxplot", "StatYdensity", "StatDensityRidges")) ||
+            inherits(lyr_proto$geom, c("GeomBoxplot", "GeomViolin"))) {
+            return(TRUE)
+        }
+    }
+    FALSE
+}
+
+.is_path_layer <- function(object, lyr_proto) {
+    if (object$geomname %in% c("geom_line", "geom_path", "geom_step")) {
+        return(TRUE)
+    }
+    if (!is.null(lyr_proto) &&
+        inherits(lyr_proto$geom, "GeomPath") &&
+        !inherits(lyr_proto$geom, c("GeomPolygon", "GeomSegment", "GeomCurve"))) {
+        return(TRUE)
+    }
+    FALSE
+}
+
+.eval_discrete_mapping_cols <- function(dat, mapping, exclude = c("x", "y", "subset", "group")) {
+    nms <- setdiff(names(mapping), exclude)
+    out <- list()
+    for (nm in nms) {
+        val <- tryCatch(rlang::eval_tidy(mapping[[nm]], data = dat), error = function(e) NULL)
+        if (!is.null(val) && length(val) == nrow(dat) &&
+            (is.character(val) || is.factor(val) || is.logical(val))) {
+            out[[nm]] <- addNA(factor(val), ifany = TRUE)
+        }
+    }
+    out
+}
+
+.inject_per_tip_group <- function(dat, mapping) {
+    if (!is.data.frame(dat) || nrow(dat) == 0L) {
+        return(list(data = dat, mapping = mapping))
+    }
+    factors_list <- list(.tip_y = factor(dat[["y"]]))
+    if ("group" %in% names(mapping)) {
+        g_val <- tryCatch(rlang::eval_tidy(mapping[["group"]], data = dat), error = function(e) NULL)
+        if (!is.null(g_val) && length(g_val) == nrow(dat)) {
+            factors_list[[".user_grp"]] <- addNA(factor(g_val), ifany = TRUE)
+        }
+    }
+    disc_cols <- .eval_discrete_mapping_cols(dat, mapping)
+    if (length(disc_cols) > 0L) {
+        factors_list <- c(factors_list, disc_cols)
+    }
+    dat[[".fruit_group"]] <- if (length(factors_list) == 1L) {
+        factors_list[[1L]]
+    } else {
+        interaction(factors_list, drop = TRUE, lex.order = TRUE)
+    }
+    mapping <- modifyList(mapping, aes(group = !!sym(".fruit_group")))
+    list(data = dat, mapping = mapping)
+}
+
+.inject_path_group <- function(dat, mapping) {
+    if (!is.data.frame(dat) || nrow(dat) == 0L || "group" %in% names(mapping)) {
+        return(list(data = dat, mapping = mapping))
+    }
+    disc_cols <- .eval_discrete_mapping_cols(dat, mapping)
+    if (length(disc_cols) == 0L) {
+        if (!anyDuplicated(dat[["y"]])) {
+            dat[[".fruit_group"]] <- 1L
+        } else {
+            dat[[".fruit_group"]] <- factor(dat[["y"]])
+        }
+        mapping <- modifyList(mapping, aes(group = !!sym(".fruit_group")))
+    }
+    list(data = dat, mapping = mapping)
 }
 
 # Position is a ggproto object shared by reference. Give each plot its own
@@ -166,7 +290,9 @@ ggplot_add.layer_fruits <- function(object, plot, object_name, ...){
 }
 
 create_text_data <- function(data, origin, newxid, flagrev){
-    if (!is.numeric(data[[origin]]) || sum(diff(data[[origin]])) == diff(range(data[[origin]]))){
+    if (!is.numeric(data[[origin]]) ||
+        length(data[[origin]]) <= 1L ||
+        sum(diff(data[[origin]])) == diff(range(data[[origin]], na.rm = TRUE))){
         data <- data[!duplicated(data),,drop=FALSE]
     }else{
         if (flagrev){
@@ -178,18 +304,22 @@ create_text_data <- function(data, origin, newxid, flagrev){
 
 #' @importFrom cli cli_abort
 check_plotdata <- function(object, plot){
+    tip_mask <- !is.na(plot$data$isTip) & as.logical(plot$data$isTip)
     if (is.null(object$data)){
         object$mapping <- modifyList(object$mapping, aes(y=!!sym("y")))
-        object$data <- plot$data[plot$data$isTip,]
-                                 #!colnames(plot$data) %in% c("parent", "node", "branch.length", "isTip", "x", "branch"), 
-                                 #drop=FALSE]
+        object$data <- plot$data[tip_mask, , drop = FALSE]
         object$datanull <- TRUE
     }else if (is.function(object$data)){
         object$data <- object$data(plot$data)
         if (!is.data.frame(object$data)){
             cli_abort("Data function must return a data.frame")
         }
-        object$data <- object$data[object$data$isTip,]
+        fn_tip_mask <- if ("isTip" %in% colnames(object$data)) {
+            !is.na(object$data$isTip) & as.logical(object$data$isTip)
+        } else {
+            rep(TRUE, nrow(object$data))
+        }
+        object$data <- object$data[fn_tip_mask, , drop = FALSE]
         object$mapping <- modifyList(object$mapping, aes(y=!!sym("y")))
         object$datanull <- TRUE
     }else{
@@ -201,8 +331,9 @@ check_plotdata <- function(object, plot){
 get_offset <- function(da, ratio){
     vnum <- da$x
     tmp <- max(vnum, na.rm=TRUE) - min(vnum, na.rm=TRUE)
-    flag <- da[da$isTip, 'x',drop=TRUE] <= 0
-    if (all(flag)){
+    tip_mask <- !is.na(da$isTip) & as.logical(da$isTip)
+    flag <- da[tip_mask, 'x', drop=TRUE] <= 0
+    if (length(flag) > 0L && all(flag, na.rm = TRUE)){
         offset <- -tmp - ratio * tmp
     }else{
         offset <- ratio * tmp
@@ -211,17 +342,61 @@ get_offset <- function(da, ratio){
 }
 
 build_new_data <- function(object, plot){
-    if (inherits(object$data, "data.frame") && !object$datanull){
-        origindata <- plot$data[plot$data$isTip, !colnames(plot$data) %in% c("parent", "node", "branch.length", "isTip", "x", "branch")]
-        commonnames <- intersect(colnames(object$data), colnames(origindata)) 
-        commonnames <- commonnames[commonnames!=as_name(object$mapping$y)]
-        if (length(commonnames) > 0){
-            cli::cli_alert_warning(c("The following column names/name: ", paste0(commonnames, collapse=", "),
-                         " are/is the same to tree data, the tree data column names are : ",
-                         paste0(colnames(origindata), collapse=", "), "."))
+    if (inherits(object$data, "data.frame") && !isTRUE(object$datanull)){
+        tip_mask <- !is.na(plot$data$isTip) & as.logical(plot$data$isTip)
+        tip_df <- plot$data[tip_mask, , drop = FALSE]
+
+        y_quo <- object$mapping$y
+        if (is.null(y_quo)) {
+            cli::cli_abort("The {.field y} aesthetic mapping (tip label) is required in {.fn geom_fruit} when {.arg data} is supplied.")
         }
-        #object$data <- merge(origindata, object$data, by.x="label", by.y=as_name(object$mapping$y))
-        object$data <- merge(object$data, origindata, by.x=as_name(object$mapping$y), by.y="label")
+        y_col <- tryCatch(as_name(y_quo), error = function(e) NULL)
+        y_vals <- if (!is.null(y_col) && y_col %in% colnames(object$data)) {
+            object$data[[y_col]]
+        } else {
+            rlang::eval_tidy(y_quo, data = object$data)
+        }
+
+        reserved_cols <- c("parent", "node", "branch.length", "isTip", "x", "branch", "xmaxtmp")
+        orig_cols <- setdiff(colnames(tip_df), reserved_cols)
+        commonnames <- intersect(colnames(object$data), orig_cols)
+        if (!is.null(y_col)) {
+            commonnames <- commonnames[commonnames != y_col]
+        }
+        if (length(commonnames) > 0L){
+            cli::cli_alert_warning(c(
+                "The following column names/name: ", paste0(commonnames, collapse=", "),
+                " are/is the same to tree data, the tree data column names are : ",
+                paste0(orig_cols, collapse=", "), "."
+            ))
+        }
+
+        ## O(N + M) order-preserving lookup without renaming shared columns to .x/.y (#34)
+        idx <- match(as.character(y_vals), as.character(tip_df$label))
+        keep <- which(!is.na(idx))
+        dat <- object$data[keep, , drop = FALSE]
+        matched_idx <- idx[keep]
+
+        dat[["y"]] <- tip_df[["y"]][matched_idx]
+        extra_cols <- setdiff(orig_cols, c(colnames(dat), "y"))
+        if (length(extra_cols) > 0L) {
+            dat[extra_cols] <- tip_df[matched_idx, extra_cols, drop = FALSE]
+        }
+        aux_y_aes <- intersect(c("yend", "ymin", "ymax"), names(object$mapping))
+        if (length(aux_y_aes) > 0L && nrow(dat) > 0L) {
+            for (ynm in aux_y_aes) {
+                yv <- tryCatch(rlang::eval_tidy(object$mapping[[ynm]], data = dat), error = function(e) NULL)
+                if (!is.null(yv) && (is.character(yv) || is.factor(yv))) {
+                    y_hit <- match(as.character(yv), as.character(tip_df$label))
+                    new_ycol <- paste0(".fruit_", ynm)
+                    dat[[new_ycol]] <- tip_df[["y"]][y_hit]
+                    remap_y <- stats::setNames(list(rlang::quo(!!sym(new_ycol))), ynm)
+                    class(remap_y) <- "uneval"
+                    object$mapping <- modifyList(object$mapping, remap_y)
+                }
+            }
+        }
+        object$data <- dat
         object$mapping <- modifyList(object$mapping, aes(y=!!sym("y")))
     }
     object$datanull <- NULL
@@ -256,34 +431,47 @@ fruit_set_angle <- function(data, panel_params, coord, geomname) {
 }
 
 fruit_angle_geom <- function(parent, geomname) {
-    parent_geom <- parent
-    ggplot2::ggproto(NULL, parent_geom,
+    ggplot2::ggproto(NULL, parent,
         fruit_geomname = geomname,
         draw_panel = function(self, data, panel_params, coord, ...) {
             data <- fruit_set_angle(data, panel_params, coord,
                                     geomname = self$fruit_geomname)
-            parent_geom$draw_panel(data, panel_params, coord, ...)
+            parent$draw_panel(data, panel_params, coord, ...)
         }
     )
 }
 
 choose_pos <- function(object){
     geomname <- object$geomname
-    if (is.character(object$position) && object$position=="auto"){
-        if (geomname %in% dodpos){
-            object$params <- c(object$params, position=position_dodgex())
+    if (is.character(object$position) && length(object$position) == 1L && object$position == "auto"){
+        if (geomname %in% densitypos || grepl("^geom_density_ridges", geomname)){
+            pos_use <- position_points_sinax()
+        } else if (geomname %in% dodpos){
+            pos_use <- position_dodgex()
+        } else if (geomname %in% stackpos){
+            pos_use <- position_stackx()
+        } else {
+            geom_target <- if (is.function(object$geom_fun)) object$geom_fun else geomname
+            lyr <- .probe_layer_proto(geom_target, data = object$data, mapping = object$mapping)
+            pos_proto <- if (!is.null(lyr)) lyr$position else NULL
+            if (inherits(pos_proto, "PositionStack")) {
+                pos_use <- position_stackx()
+            } else if (inherits(pos_proto, "PositionDodge2")) {
+                pos_use <- position_dodgex2()
+            } else if (inherits(pos_proto, "PositionDodge")) {
+                pos_use <- position_dodgex()
+            } else if (inherits(pos_proto, "PositionJitterdodge")) {
+                pos_use <- position_jitterdodgex()
+            } else if (inherits(pos_proto, "PositionJitter")) {
+                pos_use <- position_jitterx()
+            } else {
+                ## Default all identity and extension geoms (geom_line, geom_segment, geom_ribbon, custom geoms)
+                pos_use <- position_identityx()
+            }
         }
-        if (geomname %in% idepos){
-            object$params <- c(object$params, position=position_identityx())
-        }
-        if (geomname %in% stackpos){
-            object$params <- c(object$params, position=position_stackx())
-        }
-        if (geomname %in% densitypos){
-            object$params <- c(object$params, position=position_points_sinax())
-        }
+        object$params <- c(object$params, list(position = pos_use))
     }else{
-        object$params <- c(object$params, position=object$position)
+        object$params <- c(object$params, list(position = object$position))
     }
     return(object)
 }
@@ -291,41 +479,31 @@ choose_pos <- function(object){
 dodpos <- c("geom_boxplot", "geom_violin", "geom_boxplot_pattern", 
             "geom_violin_pattern", "geom_boxploth", "geom_violinh")
 
-idepos <- c("geom_dots", "geom_dotsinterval", "geom_pointinterval",
-            "geom_slab", "geom_slabinterval", "geom_image", "geom_phylopic",
-            "geom_point", "geom_tile", "geom_text", "geom_label", "geom_raster",
-            "geom_plot", "geom_table", "geom_star", "geom_symbol", 
-            "geom_tile_pattern", "geom_scatterpie",
-            "geom_text_repel", "geom_label_repel",
-            "geom_msa", "geom_richtext", "geom_ridgeline",
-            "geom_ridgeline_gradient")
-
 stackpos <- c("geom_bar", "geom_barh", "geom_bar_pattern", "geom_col", "geom_colh", "geom_col_pattern")
 
 densitypos <- c("geom_density_ridges", "geom_density_ridges2", "geom_density_ridges_gradient")
 
 dodpos <- c(dodpos, paste0(dodpos, "_interactive"))
-idepos <- c(idepos, paste0(idepos, "_interactive"))
 stackpos <- c(stackpos, paste0(stackpos, "_interactive"))
 densitypos <- c(densitypos, paste0(densitypos, "_interactive"))
 
 check_reverse <- function(plot){
-    flag <- unlist(lapply(plot$scales$scales, 
-                          function(x){
-                           inherits(x, "ScaleContinuousPosition") && x$aesthetics[1]=="x"
-                          }))
-    if (length(flag) == 0L || anyNA(flag) || !all(flag)){return(FALSE)}
-    flag <- plot$scales$scales[[which(flag)[1]]]$trans$name=="reverse" && inherits(plot$coordinates, "CoordPolar")
-    #flag2 <- inherits(plot$coordinates, "CoordPolar") || inherits(plot$coordinates, "CoordFlip")
-    #flag <- flag1 && flag2
-    if (is.na(flag)){return(FALSE)}
-    return(flag)
+    if (!inherits(plot$coordinates, c("CoordPolar", "CoordRadial"))) {
+        return(FALSE)
+    }
+    flag <- vapply(
+        plot$scales$scales,
+        function(x) {
+            inherits(x, "ScaleContinuousPosition") &&
+                length(x$aesthetics) > 0L &&
+                identical(x$aesthetics[1L], "x")
+        },
+        logical(1)
+    )
+    if (length(flag) == 0L || !any(flag)) {
+        return(FALSE)
+    }
+    x_sc <- plot$scales$scales[[which(flag)[1L]]]
+    trans_obj <- if (is.function(x_sc$get_transformation)) x_sc$get_transformation() else x_sc$trans
+    isTRUE(!is.null(trans_obj) && identical(trans_obj$name, "reverse"))
 }
-
-#' @importFrom utils getFromNamespace
-#warning_wrap <- getFromNamespace("warning_wrap", "ggplot2")
-#warning_wrap <- function (...) {
-#    x = paste0(...)
-#    x = paste(strwrap(x), collapse = "\n")
-#    warning(x, call. = FALSE)
-#}

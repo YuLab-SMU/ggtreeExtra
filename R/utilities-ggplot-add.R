@@ -1,7 +1,9 @@
 check_subset_aes <- function(object){
-    if (!is.null(object$mapping$subset)){
-        object$data <- subset(object$data, eval(parse(text=quo_name(object$mapping$subset))))
-        object$mapping <- object$mapping[names(object$mapping)!="subset"] 
+    if (!is.null(object$mapping$subset) && is.data.frame(object$data)){
+        keep <- rlang::eval_tidy(object$mapping$subset, data = object$data)
+        keep <- !is.na(keep) & as.logical(keep)
+        object$data <- object$data[keep, , drop = FALSE]
+        object$mapping <- object$mapping[names(object$mapping) != "subset"]
     }
     return(object)
 }
@@ -10,55 +12,99 @@ defaults <- function (x, y){
     c(x, y[setdiff(names(y), names(x))])
 }
 
+.is_temporal_vec <- function(x) {
+    inherits(x, c("Date", "POSIXt", "difftime"))
+}
+
 #' @importFrom rlang quo_text
 compute_aes <- function(object, plot){
-    if("x" %in% names(object$mapping) && !quo_text(object$mapping$x) %in% colnames(object$data)){
-        mappingx <- object$mapping
-        reqaes <- extract_requierd_aes(object)
-        mappingx <- mappingx[names(mappingx) %in% reqaes]
-        geomobj <- do.call(object$geom, list(mappingx))
-        if (utils::packageVersion("ggplot2") > '3.3.3'){
-            # the 3.3.4 > version of ggplot2 introduces computed_mapping argument. 
-            if (isTRUE(object$inherit.aes)) {
-                geomobj$computed_mapping <- defaults(geomobj$mapping, plot$mapping)
-                class(geomobj$computed_mapping) <- "uneval"
+    if ("x" %in% names(object$mapping) && is.data.frame(object$data)) {
+        x_col <- tryCatch(rlang::as_name(object$mapping$x), error = function(e) NULL)
+        if (is.null(x_col) || !x_col %in% colnames(object$data)) {
+            reqaes <- extract_requierd_aes(object)
+            mappingx <- object$mapping[names(object$mapping) %in% reqaes]
+            geom_target <- if (is.function(object$geom_fun)) object$geom_fun else object$geom
+            geomobj <- tryCatch(
+                suppressWarnings(suppressMessages(do.call(geom_target, list(mapping = mappingx)))),
+                error = function(e) NULL
+            )
+            geomobj <- .unwrap_first_layer(geomobj)
+            if (!is.null(geomobj) && is.function(geomobj$compute_aesthetics)) {
+                if (utils::packageVersion("ggplot2") > '3.3.3') {
+                    if (isTRUE(object$inherit.aes)) {
+                        geomobj$computed_mapping <- defaults(geomobj$mapping, plot$mapping)
+                        class(geomobj$computed_mapping) <- "uneval"
+                    } else {
+                        geomobj$computed_mapping <- geomobj$mapping
+                    }
+                }
+                data_after_cal <- suppressWarnings(geomobj$compute_aesthetics(data = object$data, plot = plot))
+                object$data[["x"]] <- data_after_cal[["x"]]
             } else {
-                geomobj$computed_mapping <- geomobj$mapping
+                object$data[["x"]] <- rlang::eval_tidy(object$mapping$x, data = object$data)
             }
+            object$mapping <- modifyList(object$mapping, aes(x = !!sym("x")))
         }
-        data_after_cal <- suppressWarnings(geomobj$compute_aesthetics(data=object$data, plot=plot))
-        object$data[["x"]] <- data_after_cal[["x"]]
-        object$mapping <- modifyList(object$mapping, aes(x=!!sym("x")))
-	}
-    return (object)
+    }
+    return(object)
 }
 
 extract_requierd_aes <- function(object){
-    geomobj <- do.call(object$geom, list())
-    reqaes <- geomobj$geom$required_aes
+    geom_target <- if (is.function(object$geom_fun)) object$geom_fun else object$geom
+    geomobj <- .probe_layer_proto(geom_target, data = object$data, mapping = object$mapping)
+    if (is.null(geomobj)) {
+        return(names(object$mapping))
+    }
+    reqaes <- unique(c(geomobj$geom$required_aes, geomobj$stat$required_aes))
+    if (length(reqaes) == 0L) {
+        return(names(object$mapping))
+    }
     if (any(grepl("\\|", reqaes))){
         flagindex <- grepl("\\|", reqaes)
         tmpreqaes <- reqaes[flagindex]
         reqaes <- reqaes[!flagindex]
         tmpreqaes <- unlist(strsplit(tmpreqaes, "\\|"))
-        reqaes <- c(reqaes, tmpreqaes)
+        reqaes <- unique(c(reqaes, tmpreqaes))
     }
     return(reqaes)
 }
 
 set_mapping <- function(object){
-    if ("x" %in% names(object$mapping)){
-        xid <- as_name(object$mapping$x)
-        if (xid == "x"){
+    aux_x_aes <- intersect(c("xmin", "xmax", "xend"), names(object$mapping))
+    has_x <- "x" %in% names(object$mapping)
+    if (has_x){
+        xid <- tryCatch(as_name(object$mapping$x), error = function(e) NULL)
+        if (is.null(xid) || (is.data.frame(object$data) && !xid %in% colnames(object$data))) {
+            object$data[["xtmp"]] <- rlang::eval_tidy(object$mapping$x, data = object$data)
+            xid <- "xtmp"
+            object$mapping <- modifyList(object$mapping, aes(x = !!sym(xid)))
+        } else if (xid == "x"){
             object$data[["xtmp"]] <- object$data$x
             xid <- "xtmp"
-            object$mapping <- modifyList(object$mapping,aes(x=!!sym(xid)))
-        }      
-    }else{     
+            object$mapping <- modifyList(object$mapping, aes(x = !!sym(xid)))
+        }
+        object$has_explicit_x <- TRUE
+    } else if (length(aux_x_aes) > 0L && is.data.frame(object$data)) {
+        ## Interval/segment geoms without explicit `x` (e.g. geom_ribbon, geom_linerange, geom_errorbar)
+        first_aux <- rlang::eval_tidy(object$mapping[[aux_x_aes[1L]]], data = object$data)
+        object$data[["xtmp"]] <- first_aux
+        xid <- "xtmp"
+        object$has_explicit_x <- FALSE
+    } else {
         object$data$xtmp <- 0
         xid <- "xtmp"
-        object$mapping <- modifyList(object$mapping,aes(x=!!sym(xid)))
-    }          
+        object$mapping <- modifyList(object$mapping, aes(x = !!sym(xid)))
+        object$has_explicit_x <- TRUE
+    }
+    if (length(aux_x_aes) > 0L && is.data.frame(object$data)) {
+        aux_cols <- character(0)
+        for (anm in aux_x_aes) {
+            col_nm <- paste0(".fruit_orig_", anm)
+            object$data[[col_nm]] <- rlang::eval_tidy(object$mapping[[anm]], data = object$data)
+            aux_cols[[anm]] <- col_nm
+        }
+        object$aux_x_cols <- aux_cols
+    }
     return (list(object, xid))
 }
 
@@ -70,28 +116,3 @@ set_mapping <- function(object){
     }
     return(x)
 }
-
-.generate_colour_warning <- function(x){
-    index <- which(.get_colour_aes_num(x))
-    if (length(index)>0){
-        message <- vector()
-        for (i in index){
-            old.nm <- names(x$labels)[i]
-            new.nm <- paste0(names(x$labels)[i], '_new')
-            message <- append(message, c("The {.fn new_scale_color} was used in the internal.",
-                            "The aesthetics : {.field {old.nm}} was renamed to {.field {new.nm}},",
-                            "please specify the {.code aesthetics=\"{new.nm}\"} in the {.fn scale_color_manual}",
-                            " or {.fn scale_color_continuous} etc. to adjust the {.code colour}."
-                            ))
-        }
-        cli::cli_inform(message)
-    }
-}
-
-.get_colour_aes_num <- function(x){
-    index <- grepl("colour", names(x$labels))
-    index2 <- grepl("factor\\(eval\\(parse\\(text", x$labels)
-    index[index2] <- FALSE
-    return(index)
-}
-

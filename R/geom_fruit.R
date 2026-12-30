@@ -159,7 +159,7 @@
 ##'                         ), 
 ##'           grid.params = list()
 ##'       )
-geom_fruit <- function(mapping, 
+geom_fruit <- function(mapping=NULL, 
                        data=NULL, 
                        geom, 
                        offset=0.03, 
@@ -192,7 +192,9 @@ geom_fruit <- function(mapping,
                         "geometric function defined in {.pkg ggplot2} or other {.pkg ggplot2-extension}",
                         "according to you needs, such as {.code geom_col}, {.code geom_tile} etc.")) 
     }
-    geomname <- .convert_to_name(geom)
+    geom_spec <- .resolve_geom_spec(geom)
+    geomname <- geom_spec$name
+    geom_fun <- geom_spec$fun
     default.grid.params <- list(color="grey",
                                 linewidth=0.2,
                                 alpha=1,
@@ -215,8 +217,26 @@ geom_fruit <- function(mapping,
                                 nbreak=4,
                                 line.alpha=1,
                                 inherit.aes=FALSE)
+    if (missing(mapping) || is.null(mapping)) {
+        mapping <- aes()
+        if (!is.null(data) && !is.function(data)) {
+            lyr_init <- .probe_layer_proto(
+                if (is.function(geom_fun)) geom_fun else geomname,
+                data = data,
+                mapping = NULL
+            )
+            if (!is.null(lyr_init)) {
+                if (!is.null(lyr_init$mapping) && length(lyr_init$mapping) > 0L) {
+                    mapping <- lyr_init$mapping
+                }
+                if (!is.data.frame(data) && is.data.frame(lyr_init$data)) {
+                    data <- lyr_init$data
+                }
+            }
+        }
+    }
     params <- list(...)
-    if (check_orientation(x = geomname) && !'orientation' %in% names(params)){
+    if (check_orientation(x = geomname, fn = geom_fun, data = data, mapping = mapping) && !'orientation' %in% names(params)){
         params <- c(params, orientation = 'y')
     }
     grid.params <- reset_params(defaultp=default.grid.params, 
@@ -233,16 +253,11 @@ geom_fruit <- function(mapping,
                            defaultp=default.grid.params,
                            inputp=grid.params
                        )
-    # for MSA
-    if (geomname == "geom_msa"){
-        if (missing(mapping)){
-            mapping <- aes(x = !!sym("position"), y = !!sym("name"), fill = I(!!sym("color")))
-        }
-    }
     obj <- structure(
              list(
                data = data,
-               geom = geomname, 
+               geom = geomname,
+               geom_fun = geom_fun,
                mapping = mapping,
                params = params,
                offset = offset,

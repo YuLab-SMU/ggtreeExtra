@@ -1,3 +1,7 @@
+# ggtreeExtra 1.25.993
+
++ replace hardcoded geom-name / `color`-hijacking branches in `geom_fruit()` with generic prototype-based layer probing and `.fruit_group` synthesis, support `Date`/`POSIXt` axes and interval geoms, and vectorize tip matching via `match()` / `rowsum()` (2026-12-29, Tue, #27, #30, #32, #33, #34, #38)
+
 # ggtreeExtra 1.25.992
 
 + `geom_fruit()` supports the new `crown` layout from ggtree, including the left/right flanks and semicircular crown (2026-12-17, Thu)
